@@ -1,0 +1,27 @@
+# The dashboard with shared storage, in one container.
+# The service has no sign-in: publish the port on a home network or VPN only,
+# or put a proxy that asks for one in front of it. Web Bluetooth needs HTTPS
+# (or localhost), so phones need a proxy with a certificate anyway.
+#
+#   tools/bundle.sh, then copy dist/site to ./site beside server.mjs and this file.
+#   Update the page: replace ./site, then `docker compose restart`.
+name: pad
+services:
+  pad:
+    image: node:24-alpine
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./site:/app/site:ro
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped

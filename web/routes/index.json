@@ -1,0 +1,23 @@
+[
+  {
+    "id": "rome",
+    "name": "Ancient Rome to Piazza del Popolo",
+    "place": "Rome, Italy",
+    "metres": 5848,
+    "spots": 8
+  },
+  {
+    "id": "everest",
+    "name": "Everest Base Camp trek",
+    "place": "Khumbu, Nepal",
+    "metres": 53884,
+    "spots": 7
+  },
+  {
+    "id": "camino",
+    "name": "Camino de Santiago",
+    "place": "France and Spain",
+    "metres": 773602,
+    "spots": 12
+  }
+]

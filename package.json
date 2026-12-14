@@ -1,0 +1,12 @@
+{
+  "name": "padwalk",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "serve": "node server/server.mjs",
+    "bundle": "tools/bundle.sh"
+  }
+}

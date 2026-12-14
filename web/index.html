@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Padwalk</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#14181c">
+<script>
+  // Set before first paint so a dark page never flashes light.
+  {
+    const saved = localStorage.getItem("pad.theme");
+    const theme = saved === "light" || saved === "dark" ? saved : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+  }
+</script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  :root {
+    --floor: #e4e8eb;
+    --paper: #f6f7f8;
+    --ink: #1b2026;
+    --muted: #5b6670;
+    --rubber: #2a2f35;
+    --tread: #3a4149;
+    --go: #17715a;
+    --hold: #a8690f;
+    --stop: #c2301c;
+    --line: #c5ccd2;
+    --bar: #35607f;
+    --go-text: #17715a;
+    --hold-text: #a8690f;
+    --on-fill: #fff;
+    --field: #fff;
+    --belt-edge: #1d2126;
+    --link: #1f5a8a;
+    color-scheme: light;
+    --numerals: "DIN Alternate", "Bahnschrift", "Roboto Condensed", system-ui, sans-serif;
+  }
+  :root[data-theme="dark"] {
+    --floor: #14181c;
+    --paper: #1e242a;
+    --ink: #e9edf0;
+    --muted: #9ba6af;
+    --rubber: #07090b;
+    --tread: #262c33;
+    --go: #1b7f65;
+    --hold: #a8690f;
+    --stop: #c2301c;
+    --line: #38414a;
+    --bar: #7aa9cc;
+    --go-text: #54c7a5;
+    --hold-text: #e3a548;
+    --field: #14181c;
+    --belt-edge: #000;
+    --link: #8cc0ea;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  a { color: var(--link); }
+  body {
+    margin: 0;
+    background: var(--floor);
+    color: var(--ink);
+    font: 16px/1.45 system-ui, sans-serif;
+  }
+  main {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 20px 24px 64px;
+  }
+  .top { flex-wrap: wrap; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+  .devices { display: flex; flex-wrap: wrap; gap: 10px; margin-right: auto; margin-left: 12px; }
+  .device {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 5px 5px 12px;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .device strong { color: var(--ink); font-weight: 600; }
+  .device button { padding: 4px 12px; }
+  #storeDevice { padding-right: 12px; }
+  .lamp { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); }
+  .device[data-link="on"] .lamp { background: var(--go-text); border-color: var(--go-text); }
+  .device[data-link="connecting"] .lamp { border-color: var(--hold-text); }
+
+  .layout { max-width: 880px; margin: 0 auto; }
+  .tabs { display: flex; gap: 4px; margin-top: 36px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tabs button {
+    padding: 10px 16px;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    border-radius: 0;
+    white-space: nowrap;
+  }
+  .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--ink); }
+  .panel { padding-top: 24px; }
+  .panel > section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 36px; }
+  .groups h3 { margin-top: 18px; padding-bottom: 6px; color: var(--muted); font-weight: 400; border-bottom: 1px solid var(--line); }
+  .groups .figures { grid-template-columns: repeat(2, 1fr); margin-top: 10px; align-items: start; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  @media (min-width: 1100px) {
+    .layout { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 48px; max-width: none; align-items: start; }
+    .console { position: sticky; top: 16px; }
+    .console .readout { margin-top: 28px; }
+    .console .speed { font-size: 7.5rem; }
+    .tabs { margin-top: 16px; }
+  }
+  :root[data-theme="dark"] .leaflet-bar a,
+  :root[data-theme="dark"] .leaflet-control-attribution { color: var(--ink); background: var(--paper); border-color: var(--line); }
+  :root[data-theme="dark"] .leaflet-control-attribution a { color: var(--link); }
+  :root[data-theme="dark"] .leaflet-tile { filter: invert(1) hue-rotate(180deg) grayscale(0.75) brightness(0.95) contrast(0.85); }
+  button, .filebutton {
+    font: inherit;
+    color: inherit;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px 14px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: default; }
+  :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  h1, h2, h3 { font-size: 1rem; font-weight: 600; margin: 0; }
+  h3 { margin-top: 26px; }
+  a.filebutton { text-decoration: none; }
+
+  .top, .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .link { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+
+  .readout {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    margin-top: 36px;
+  }
+  .speed {
+    font-family: var(--numerals);
+    font-size: clamp(5rem, 19vw, 9.5rem);
+    line-height: 0.9;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  .unit { font-family: var(--numerals); font-size: 1.75rem; color: var(--muted); }
+  .state { margin-left: auto; font-size: 1.125rem; font-weight: 600; }
+  body[data-state="running"] .state, body[data-state="starting"] .state { color: var(--go-text); }
+  body[data-state="paused"] .state { color: var(--hold-text); }
+
+  .belt {
+    height: 64px;
+    margin-top: 18px;
+    border-radius: 32px;
+    background-color: var(--rubber);
+    background-image: repeating-linear-gradient(100deg, transparent 0 34px, var(--tread) 34px 40px);
+    box-shadow: inset 0 0 0 5px var(--belt-edge);
+  }
+
+  .target { margin-top: 30px; }
+  .target label { display: flex; justify-content: space-between; color: var(--muted); }
+  .target output { color: var(--ink); font-weight: 600; }
+  .target input { width: 100%; margin: 10px 0 12px; accent-color: var(--ink); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row .gap { flex: 1; }
+
+  .actions { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-top: 26px; }
+  .actions button {
+    padding: 20px;
+    font-size: 1.25rem;
+    font-weight: 600;
+    border: 0;
+    color: var(--on-fill);
+  }
+  #primary { background: var(--go); }
+  body[data-state="running"] #primary { background: var(--hold); }
+  #stop { background: var(--stop); }
+
+  .notice {
+    margin-top: 22px;
+    padding: 12px 14px;
+    border-left: 4px solid var(--stop);
+    background: var(--paper);
+  }
+  .notice:empty, .cheer:empty { display: none; }
+  .cheer {
+    margin-top: 22px;
+    padding: 12px 14px;
+    border-left: 4px solid var(--go);
+    background: var(--paper);
+  }
+
+  .goalline { display: flex; align-items: baseline; gap: 10px; margin-top: 14px; color: var(--muted); }
+  .big { font-family: var(--numerals); font-size: 2rem; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .track { height: 10px; margin-top: 8px; border-radius: 5px; background: var(--line); overflow: hidden; }
+  .track div { height: 100%; width: 0; border-radius: 5px; background: var(--bar); }
+  .week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+  .week li { padding: 6px 0; text-align: center; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; }
+  .week li.met { color: var(--on-fill); background: var(--go); border-color: var(--go); }
+
+  .stopname { margin: 14px 0 0; font-size: 1.5rem; font-weight: 600; }
+  .stopname + .hint { margin-top: 2px; }
+  .stops { margin: 10px 0 0; padding-left: 2em; color: var(--muted); }
+  .stops li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .stops li div { display: flex; justify-content: space-between; gap: 16px; }
+  .stops .done { color: var(--ink); }
+  .stops .here { color: var(--ink); font-weight: 600; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+  .badges li { padding: 8px 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 6px; }
+  .badges li.earned { color: var(--ink); background: var(--paper); border: 1px solid var(--ink); }
+  .badges small { display: block; }
+
+  .routes { margin: 10px 0 0; padding: 0; list-style: none; }
+  .routes li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .routes strong { display: block; font-weight: 600; }
+  .routes .hint { margin: 0; }
+  #map { height: 460px; margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; isolation: isolate; }
+  #mapTools { margin-top: 8px; }
+  .spot { margin-top: 20px; padding: 18px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .spot h3 { margin: 0; font-size: 1.5rem; }
+  .spot .hint { margin-top: 2px; }
+  .spot img { float: right; width: 200px; max-width: 40%; margin: 0 0 12px 18px; border-radius: 6px; }
+  .spot p { max-width: 68ch; }
+  .spot .row { align-items: center; clear: both; }
+  .video { margin-top: 16px; aspect-ratio: 16 / 9; max-width: 640px; background: var(--rubber); border-radius: 6px; overflow: hidden; }
+  .video iframe { display: block; width: 100%; height: 100%; border: 0; }
+  .linklike { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+  .aloud { display: block; margin-top: 16px; }
+  #expLeave { margin-top: 12px; }
+
+  .taprow { align-items: center; margin-top: 14px; }
+  .taprow .hint { margin: 0; flex: 1 1 280px; }
+
+  section { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--line); }
+  .figures {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px 24px;
+    margin: 14px 0 0;
+  }
+  .figures div { display: flex; flex-direction: column-reverse; }
+  dt, .hint, caption, th { color: var(--muted); }
+  dd {
+    margin: 0;
+    font-family: var(--numerals);
+    font-size: 2rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .hint { margin: 10px 0 0; max-width: 68ch; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 14px; font-variant-numeric: tabular-nums; }
+  caption { text-align: left; padding-bottom: 6px; }
+  th, td { text-align: right; padding: 7px 0 7px 16px; border-bottom: 1px solid var(--line); font-weight: 400; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; color: var(--ink); }
+  tbody th { color: var(--ink); }
+  td button { padding: 2px 10px; }
+  .scroll { overflow-x: auto; margin-top: 28px; }
+
+  figure { margin: 28px 0 0; }
+  figcaption { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); }
+  #chartReadout { color: var(--ink); }
+  #chart { display: block; width: 100%; height: auto; margin-top: 8px; }
+  #chart text { font: 12px system-ui, sans-serif; fill: var(--muted); }
+  #chart .bar { fill: var(--bar); }
+  #chart .day:hover .bar { fill: var(--ink); }
+  #chart .grid { stroke: var(--line); }
+  #chart .goal { stroke: var(--muted); stroke-dasharray: 6 4; }
+
+  .help { margin-top: 28px; color: var(--muted); max-width: 68ch; }
+  kbd {
+    font: inherit;
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--paper);
+    color: var(--ink);
+  }
+  details { margin-top: 20px; color: var(--muted); }
+  #log { font-size: 0.8125rem; white-space: pre-wrap; max-height: 220px; overflow: auto; }
+
+  dialog {
+    width: min(420px, calc(100vw - 32px));
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 24px;
+    background: var(--paper);
+    color: var(--ink);
+  }
+  dialog::backdrop { background: rgb(27 32 38 / 0.45); }
+  dialog label { display: block; margin-top: 16px; }
+  dialog input:not([type="checkbox"]), dialog select {
+    display: block;
+    width: 100%;
+    margin-top: 4px;
+    padding: 8px 10px;
+    font: inherit;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--field);
+    color: var(--ink);
+  }
+  dialog label.check input { display: inline; width: auto; margin: 0 6px 0 0; }
+  dialog .row { justify-content: flex-end; margin-top: 22px; }
+  #saveProfile { background: var(--ink); color: var(--floor); border-color: var(--ink); }
+
+  @media (max-width: 560px) {
+    .figures { grid-template-columns: repeat(2, 1fr); }
+    .readout { flex-wrap: wrap; }
+  }
+</style>
+</head>
+<body data-state="stopped">
+<main>
+  <header class="top">
+    <h1>Padwalk</h1>
+    <div class="devices">
+      <div class="device" id="padDevice">
+        <span class="lamp" aria-hidden="true"></span>
+        <span><strong>Pad</strong> <span id="linkText">Not connected</span></span>
+        <button id="connect">Connect</button>
+      </div>
+      <div class="device" id="watchDevice">
+        <span class="lamp" aria-hidden="true"></span>
+        <span><strong>Watch</strong> <span id="watchText">Not connected</span></span>
+        <button id="connectWatch">Connect</button>
+      </div>
+      <div class="device" id="storeDevice">
+        <span class="lamp" aria-hidden="true"></span>
+        <span><strong>Storage</strong> <span id="syncText">This device only</span></span>
+      </div>
+    </div>
+    <div class="row tools">
+      <a class="filebutton" id="watchLink" target="_blank" rel="noopener" hidden>Watch something</a>
+      <button id="openProfile">Settings</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <div class="console">
+  <div class="readout">
+    <span class="speed" id="speed">0.0</span>
+    <span class="unit" id="unit">km/h</span>
+    <span class="state" id="state" role="status">Stopped</span>
+  </div>
+  <div class="belt" id="belt" aria-hidden="true"></div>
+
+  <div class="target">
+    <label for="slider">Target speed <output id="targetText" for="slider">2.0 km/h</output></label>
+    <input id="slider" type="range" min="1" max="6" step="0.1" value="2">
+    <div class="row">
+      <button id="slower" aria-label="Slower by 0.1">− 0.1</button>
+      <button id="faster" aria-label="Faster by 0.1">+ 0.1</button>
+      <span class="gap"></span>
+      <span id="presets" class="row"></span>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="primary" disabled>Start walking</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+
+  <div class="notice" id="notice" role="alert"></div>
+  <div class="cheer" id="cheer" role="status"></div>
+    </div>
+
+    <div class="content">
+      <div class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" id="tab-walk" aria-controls="panel-walk">This walk</button>
+        <button role="tab" id="tab-expedition" aria-controls="panel-expedition">Expedition</button>
+        <button role="tab" id="tab-progress" aria-controls="panel-progress">Progress</button>
+        <button role="tab" id="tab-history" aria-controls="panel-history">History</button>
+      </div>
+
+      <div class="panel" id="panel-walk" role="tabpanel" aria-labelledby="tab-walk">
+  <section>
+    <h2 id="walkHeading">This walk</h2>
+    <div class="groups">
+      <div>
+        <h3>Movement</h3>
+        <dl class="figures">
+          <div><dt>Time</dt><dd id="time">0:00</dd></div>
+          <div><dt>Kilometres</dt><dd id="distance">0.00</dd></div>
+          <div><dt>Average km/h</dt><dd id="average">0.0</dd></div>
+          <div><dt>Top km/h</dt><dd id="top">0.0</dd></div>
+        </dl>
+      </div>
+      <div>
+        <h3>Steps</h3>
+        <dl class="figures">
+          <div><dt id="stepsLabel">Steps</dt><dd id="stepCount">0</dd></div>
+          <div><dt>A minute</dt><dd id="cadence">0</dd></div>
+          <div><dt>Stride, cm</dt><dd id="stride">0</dd></div>
+        </dl>
+      </div>
+      <div>
+        <h3>Body</h3>
+        <dl class="figures">
+          <div><dt>Heart rate</dt><dd id="heartRate">–</dd></div>
+          <div><dt>Average heart rate</dt><dd id="heartAverage">–</dd></div>
+          <div><dt>Kilocalories</dt><dd id="kcal">0</dd></div>
+          <div><dt>Temperature, °C</dt><dd id="temperature">–</dd></div>
+        </dl>
+      </div>
+    </div>
+    <p class="hint" id="profileHint"></p>
+    <div class="row taprow">
+      <button id="tap">Tap my steps</button>
+      <span class="hint" id="tapText">For an exact step count, tap this (or press T) once per footfall, 12 times, while walking at your usual speed.</span>
+    </div>
+  </section>
+  <p class="help">
+    <kbd>Space</kbd> starts and pauses, <kbd>↑</kbd> <kbd>↓</kbd> change speed, <kbd>Esc</kbd> stops, <kbd>T</kbd> taps a step.
+    Commands reach the pad within a second. Keep the remote nearby, since the pad
+    may keep moving if this tab or the Bluetooth link drops.
+  </p>
+  <div class="row">
+    <button id="buzzer" disabled title="Available while connected and the belt is stopped">Mute beeps</button>
+  </div>
+  <details>
+    <summary>Connection log</summary>
+    <div id="log"></div>
+  </details>
+      </div>
+
+      <div class="panel" id="panel-expedition" role="tabpanel" aria-labelledby="tab-expedition" hidden>
+  <section>
+    <div class="heading">
+      <h2>Expedition</h2>
+      <span id="expText"></span>
+    </div>
+    <div id="expPick">
+      <p class="hint">Pick a route. Every walk from then on moves you along it on the map, and each spot you reach comes with its story.</p>
+      <ul class="routes" id="expRoutes"></ul>
+    </div>
+    <div id="expLive" hidden>
+      <p class="stopname" id="expName"></p>
+      <p class="hint" id="expNext"></p>
+      <div class="track"><div id="expFill"></div></div>
+      <div id="map"></div>
+      <p class="hint" id="mapMissing" hidden>The map could not load. Your place on the route is still tracked.</p>
+      <div class="row" id="mapTools">
+        <button id="mapMe">Where I am</button>
+        <button id="mapWhole">Whole route</button>
+      </div>
+      <article class="spot" id="spot" hidden>
+        <img id="spotImage" alt="">
+        <h3 id="spotName"></h3>
+        <p class="hint" id="spotAt"></p>
+        <p id="spotText"></p>
+        <div class="row">
+          <button id="spotListen">Listen</button>
+          <a id="spotPage" target="_blank" rel="noopener">Read more on Wikipedia</a>
+        </div>
+        <div class="video" id="spotVideo" hidden></div>
+        <p class="hint" id="spotCredit"></p>
+      </article>
+      <details>
+        <summary>Spots on this route</summary>
+        <ol class="stops" id="expSpots"></ol>
+      </details>
+      <label class="aloud"><input type="checkbox" id="expAloud"> Read each spot aloud when I arrive</label>
+      <button id="expLeave">Leave this expedition</button>
+    </div>
+  </section>
+      </div>
+
+      <div class="panel" id="panel-progress" role="tabpanel" aria-labelledby="tab-progress" hidden>
+  <section>
+    <div class="heading">
+      <h2>Today</h2>
+      <span id="weekText"></span>
+    </div>
+    <div class="goalline"><span class="big" id="todayKm">0.00</span><span id="goalText"></span></div>
+    <div class="track"><div id="goalFill"></div></div>
+    <ol class="week" id="week"></ol>
+  </section>
+  <section>
+    <div class="heading">
+      <h2>Tour of famous walks</h2>
+      <span id="tourText"></span>
+    </div>
+    <p class="stopname" id="stopName"></p>
+    <p class="hint" id="stopPath"></p>
+    <div class="track"><div id="stopFill"></div></div>
+    <p class="hint" id="stopText"></p>
+    <details>
+      <summary>All stops</summary>
+      <ol class="stops" id="stops"></ol>
+    </details>
+    <h3>Badges</h3>
+    <ul class="badges" id="badges"></ul>
+  </section>
+      </div>
+
+      <div class="panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+  <section>
+    <div class="heading">
+      <h2>History</h2>
+      <div class="row">
+        <button id="export">Export</button>
+        <label class="filebutton">Import<input id="import" type="file" accept="application/json" hidden></label>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr><th></th><th>Walks</th><th>Time</th><th>Kilometres</th><th>Steps</th><th>Kilocalories</th></tr>
+      </thead>
+      <tbody id="totals"></tbody>
+    </table>
+
+    <figure>
+      <figcaption>
+        <span>Kilometres per day, last 14 days</span>
+        <span id="chartReadout"></span>
+      </figcaption>
+      <svg id="chart" viewBox="0 0 832 190" role="img" aria-label="Kilometres walked per day over the last 14 days"></svg>
+    </figure>
+
+    <div class="scroll">
+      <table>
+        <caption>Walks</caption>
+        <thead>
+          <tr><th>Started</th><th>Time</th><th>Kilometres</th><th>Average km/h</th><th>Top km/h</th><th>Steps</th><th>Kilocalories</th><th>Heart rate</th><th></th></tr>
+        </thead>
+        <tbody id="walks"></tbody>
+      </table>
+    </div>
+    <p class="hint" id="emptyHint">No walks recorded yet. Walk for 30 seconds or more and it appears here.</p>
+  </section>
+      </div>
+    </div>
+  </div>
+</main>
+
+<dialog id="profileDialog" aria-labelledby="profileTitle">
+  <form method="dialog" id="profileForm">
+    <h2 id="profileTitle">Settings</h2>
+    <p class="hint">Weight sets the calorie figure and is sent to the pad. Height estimates steps when the pad counts none. Settings stay in this browser, unless the page is served with shared storage: then they are kept there too.</p>
+    <label>Weight, kg <input id="weight" type="number" min="20" max="250" step="0.1" inputmode="decimal"></label>
+    <label>Height, cm <input id="height" type="number" min="100" max="230" step="1" inputmode="numeric"></label>
+    <p class="hint" id="bmi"></p>
+    <div class="pair">
+      <label>Year of birth <input id="birthYear" type="number" min="1900" max="2100" step="1" inputmode="numeric"></label>
+      <label>Sex <select id="sex"><option value="">Not set</option><option value="female">Female</option><option value="male">Male</option></select></label>
+    </div>
+    <p class="hint">With both set and a heart-rate sensor connected, kilocalories are worked out from your heart rate.</p>
+    <label>Stride, cm (set by tapping your steps, empty to use the pad's count) <input id="strideInput" type="number" min="20" max="150" step="0.1" inputmode="decimal"></label>
+    <label class="check"><input id="watchSteps" type="checkbox"> Use the watch's step count when it is connected</label>
+    <label>Theme <select id="theme"><option value="auto">Match the system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <label>Something to watch while walking (a web address, shown as a button) <input id="watchUrl" type="url" placeholder="https://"></label>
+    <label>Daily goal, km <input id="goal" type="number" min="0.5" max="40" step="0.5" inputmode="decimal"></label>
+    <div class="row">
+      <button type="button" id="cancelProfile">Cancel</button>
+      <button id="saveProfile">Save</button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

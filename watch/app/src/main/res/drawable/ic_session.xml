@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- A belt seen from the side, with a marker moving along it. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6,14h12a3,3 0,0 1,0 6h-12a3,3 0,0 1,0 -6zM6,16a1,1 0,0 0,0 2h12a1,1 0,0 0,0 -2zM12,4a2.5,2.5 0,1 1,0 5a2.5,2.5 0,0 1,0 -5z" />
+</vector>

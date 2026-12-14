@@ -1,0 +1,14 @@
+.DS_Store
+node_modules/
+dist/
+private/
+server/data/
+server/site/
+*.pdf
+.idea/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+.env*
