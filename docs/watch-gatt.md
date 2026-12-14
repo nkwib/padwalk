@@ -25,6 +25,8 @@ All multi-byte fields here are little endian, unlike the pad's own protocol ([pr
 | | `8f1d0006-...` | notify | Remote control button presses |
 | | `8f1d0007-...` | write | Pad status, from the dashboard |
 | | `8f1d0008-...` | read, write | Walks recorded on the watch, paged |
+| | `8f1d0009-...` | read, notify | The pad and the walk, while the watch holds the pad |
+| | `8f1d000a-...` | write | Commands for a pad the watch holds |
 
 Every custom UUID has the form `8f1dXXXX-6a2b-4c3d-9e4f-5a6b7c8d9e0f`. Every notify characteristic has a Client Characteristic Configuration descriptor (`0x2902`).
 
@@ -141,6 +143,38 @@ Example from `web/watch.test.js`: running at 3.5 km/h, target 4.0 km/h, 1234 m t
 - It writes with response, one write at a time, and only when the content has changed. It writes last when it connects, after all the reads above.
 - The watch keeps the goal and today's distance (with the time it received them), to show progress when it drives the pad on its own.
 - While the watch holds its own link to the pad, it shows its own view of the pad and ignores the state in these writes.
+
+### Live walk (`8f1d0009`)
+
+While the watch holds the pad itself, it reports the pad and the walk it is recording, so a dashboard can follow along. 20 bytes, little-endian, sent when a value changes (about once a second during a walk). All zero when the watch holds no pad.
+
+| Bytes | Content |
+| --- | --- |
+| 0 | State, u8, as in the pad status above |
+| 1 to 2 | Belt speed, u16, metres per hour |
+| 3 to 4 | Target speed, u16, metres per hour |
+| 5 to 6 | Highest speed the pad allows, u16, metres per hour |
+| 7 to 10 | Start of the walk in progress, u32, seconds since 1970-01-01 UTC. 0 between walks. |
+| 11 to 12 | Time the belt was running, u16, seconds |
+| 13 to 14 | Distance, u16, metres |
+| 15 to 16 | Steps, u16 |
+| 17 to 18 | Kilocalories, u16 |
+| 19 | Average heart rate, u8. 0 when there is none. |
+
+The start, times 1000, equals `start` in the record the watch saves when the walk ends. The dashboard keeps its own copy of the walk under that start while following, and replaces it with the watch's record afterwards.
+
+### Commands (`8f1d000a`)
+
+The dashboard writes 3 bytes to steer a pad the watch holds: a command, u8, then a speed, u16 little-endian, in metres per hour. The watch ignores them when it holds no pad.
+
+| Command | Meaning |
+| --- | --- |
+| 2 | Stop |
+| 7 | Set the target speed to the speed given |
+| 8 | Start or resume. Ignored unless the belt is stopped or paused. |
+| 9 | Pause. Ignored unless the belt is running. |
+
+The speed bytes are zero for every command but 7.
 
 ### Walks recorded on the watch (`8f1d0008`)
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseHeartRate, parseSteps, parseAccel, parseVital, cadenceFrom, parseRemote, encodePad } from "./watch.js";
+import { parseHeartRate, parseSteps, parseAccel, parseVital, cadenceFrom, parseRemote, encodePad, parseLive, encodeCommand } from "./watch.js";
 
 const view = (...bytes) => new DataView(Uint8Array.from(bytes).buffer);
 
@@ -63,4 +63,36 @@ test("remote control packets", () => {
     [3, 0xac, 0x0d, 0xa0, 0x0f, 0xd2, 0x04, 0, 0, 0xd0, 0x07, 0, 0],
   );
   assert.equal(encodePad({ state: "nonsense", speed: 0, target: 0, today: 0, goal: 0 })[0], 0);
+});
+
+test("the watch's report of a pad it holds itself", () => {
+  const view = new DataView(new ArrayBuffer(20));
+  assert.deepEqual(parseLive(view), { state: "off", speed: 0, target: 0, maxSpeed: 0, walk: null });
+  view.setUint8(0, 3);
+  view.setUint16(1, 3400, true);
+  view.setUint16(3, 3500, true);
+  view.setUint16(5, 6000, true);
+  view.setUint32(7, 1797254331, true);
+  view.setUint16(11, 754, true);
+  view.setUint16(13, 712, true);
+  view.setUint16(15, 980, true);
+  view.setUint16(17, 41, true);
+  assert.deepEqual(parseLive(view), {
+    state: "running",
+    speed: 3400,
+    target: 3500,
+    maxSpeed: 6000,
+    walk: { start: 1797254331000, seconds: 754, distance: 712, steps: 980, kcal: 41, heartRate: null },
+  });
+  view.setUint8(19, 97);
+  assert.equal(parseLive(view).walk.heartRate, 97);
+  assert.equal(parseLive(new DataView(new ArrayBuffer(13))), null);
+});
+
+test("commands for a pad the watch holds", () => {
+  assert.deepEqual([...encodeCommand("stop", 3500)], [2, 0, 0]);
+  assert.deepEqual([...encodeCommand("start", 3500)], [8, 0, 0]);
+  assert.deepEqual([...encodeCommand("pause", 3500)], [9, 0, 0]);
+  assert.deepEqual([...encodeCommand("speed", 3500)], [7, 0xac, 0x0d]);
+  assert.equal(encodeCommand("mute"), null);
 });

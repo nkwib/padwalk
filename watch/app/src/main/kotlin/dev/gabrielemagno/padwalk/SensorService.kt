@@ -124,6 +124,8 @@ class SensorService : Service(), SensorEventListener {
     private lateinit var accel: BluetoothGattCharacteristic
     private lateinit var vitals: BluetoothGattCharacteristic
     private lateinit var remote: BluetoothGattCharacteristic
+    private lateinit var live: BluetoothGattCharacteristic
+    private var liveSent = ByteArray(0)
     private var pressCount = 0
 
     private lateinit var padLink: PadLink
@@ -263,17 +265,32 @@ class SensorService : Service(), SensorEventListener {
 
     // The pad, driven from the watch
 
-    private fun drive(command: Int) {
+    // The pad starts at a speed of its own. Once a start asked for here has the
+    // belt running, the target is sent, as plus or minus would.
+    private var targetOwed = false
+
+    private fun start() {
+        targetOwed = true
+        padLink.queue(PadProtocol.Kind.START, target)
+    }
+
+    private fun drive(command: Int, speed: Int = 0) {
         val status = padStatus
         when (command) {
-            Protocol.STOP -> padLink.queue(PadProtocol.Kind.STOP, target)
+            Protocol.STOP -> {
+                targetOwed = false
+                padLink.queue(PadProtocol.Kind.STOP, target)
+            }
             Protocol.PRIMARY -> when (status?.state) {
                 Protocol.PAD_RUNNING -> padLink.queue(PadProtocol.Kind.PAUSE, target)
-                Protocol.PAD_STOPPED, Protocol.PAD_PAUSED -> padLink.queue(PadProtocol.Kind.START, target)
+                Protocol.PAD_STOPPED, Protocol.PAD_PAUSED -> start()
                 else -> Unit
             }
-            Protocol.FASTER, Protocol.SLOWER, Protocol.FASTER_HALF, Protocol.SLOWER_HALF -> {
+            Protocol.START -> if (status?.state == Protocol.PAD_STOPPED || status?.state == Protocol.PAD_PAUSED) start()
+            Protocol.PAUSE -> if (status?.state == Protocol.PAD_RUNNING) padLink.queue(PadProtocol.Kind.PAUSE, target)
+            Protocol.FASTER, Protocol.SLOWER, Protocol.FASTER_HALF, Protocol.SLOWER_HALF, Protocol.SET_TARGET -> {
                 val next = when (command) {
+                    Protocol.SET_TARGET -> speed
                     Protocol.FASTER -> target + 100
                     Protocol.SLOWER -> target - 100
                     Protocol.FASTER_HALF -> Math.floorDiv(target, 500) * 500 + 500
@@ -289,6 +306,7 @@ class SensorService : Service(), SensorEventListener {
     private fun onPadLink(link: Int, note: String) {
         val moving = padStatus?.let { it.state != Protocol.PAD_STOPPED } == true
         if (link == PadLink.OFF) {
+            targetOwed = false
             padStatus = null
             // The walk stays open for a while: reconnecting to a moving belt continues it.
             if (run != null) {
@@ -300,6 +318,7 @@ class SensorService : Service(), SensorEventListener {
         } else {
             main.removeCallbacks(closeAbandonedRun)
         }
+        if (link == PadLink.OFF) tellDashboard()
         val warning = if (link == PadLink.OFF && moving) " The belt may still be moving: reconnect, or stop it with its remote." else ""
         update {
             it.copy(
@@ -335,10 +354,15 @@ class SensorService : Service(), SensorEventListener {
         val moving = cur.state != Protocol.PAD_STOPPED
         if (prev == null && cur.state == Protocol.PAD_RUNNING) target = cur.speed
         target = PadProtocol.clampSpeed(target, cur.maxSpeed)
+        if (targetOwed && cur.state == Protocol.PAD_RUNNING) {
+            targetOwed = false
+            if (cur.speed != target) padLink.queue(PadProtocol.Kind.SPEED, target)
+        }
 
         var open = run
         if (open != null || moving) {
-            if (open == null) open = Run(now, state.steps)
+            // To the whole second: the dashboard is told the start in seconds and must find the same walk.
+            if (open == null) open = Run(now / 1000 * 1000, state.steps)
             if (prev != null) {
                 val seconds = if (cur.state == Protocol.PAD_RUNNING) ((now - padFrameAt) / 1000.0).coerceIn(0.0, 5.0) else 0.0
                 open.seconds += seconds
@@ -408,7 +432,36 @@ class SensorService : Service(), SensorEventListener {
         return metres.toInt()
     }
 
+    // What the pad and the walk are doing, for a dashboard following along.
+    private fun tellDashboard() {
+        val next = liveBytes()
+        if (next.contentEquals(liveSent)) return
+        liveSent = next
+        push(live, next)
+    }
+
+    private fun liveBytes(): ByteArray {
+        val status = padStatus
+        val walk = run
+        val bytes = ByteBuffer.allocate(Protocol.LIVE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        if (status != null) {
+            val short = { n: Long -> n.coerceIn(0, 0xffff).toInt().toShort() }
+            bytes.put(status.state.toByte())
+            bytes.putShort(status.speed.toShort())
+            bytes.putShort(target.toShort())
+            bytes.putShort(status.maxSpeed.toShort())
+            bytes.putInt(((walk?.start ?: 0L) / 1000).toInt())
+            bytes.putShort(short(Math.round(walk?.seconds ?: 0.0)))
+            bytes.putShort(short(walk?.distance ?: 0L))
+            bytes.putShort(short(walk?.let { if (it.watchSteps > 0) it.watchSteps.toLong() else it.padSteps } ?: 0L))
+            bytes.putShort(short(walk?.kcal ?: 0L))
+            bytes.put((walk?.takeIf { it.heartSeconds > 0 }?.let { Math.round(it.beats / it.heartSeconds) } ?: 0L).coerceIn(0, 255).toByte())
+        }
+        return bytes.array()
+    }
+
     private fun showPad() {
+        tellDashboard()
         val status = padStatus ?: return
         val view = PadView(status.state, status.speed, target, todayMetres(), prefs.getInt("goal", DEFAULT_GOAL), direct = true)
         update { it.copy(pad = view, walkSeconds = run?.seconds?.toInt() ?: 0, walkMetres = run?.distance?.toInt() ?: 0) }
@@ -497,6 +550,8 @@ class SensorService : Service(), SensorEventListener {
         accel = characteristic(Protocol.ACCEL, notify, 0)
         vitals = characteristic(Protocol.VITALS, notify, 0)
         remote = characteristic(Protocol.REMOTE, notify, 0)
+        live = characteristic(Protocol.LIVE, read or notify, BluetoothGattCharacteristic.PERMISSION_READ)
+        val command = characteristic(Protocol.COMMAND, write, BluetoothGattCharacteristic.PERMISSION_WRITE)
         val pad = characteristic(Protocol.PAD, write, BluetoothGattCharacteristic.PERMISSION_WRITE)
         val log = characteristic(
             Protocol.WALKS,
@@ -521,6 +576,8 @@ class SensorService : Service(), SensorEventListener {
                 addCharacteristic(vitals)
                 addCharacteristic(list)
                 addCharacteristic(remote)
+                addCharacteristic(live)
+                addCharacteristic(command)
                 addCharacteristic(pad)
                 addCharacteristic(log)
             },
@@ -615,6 +672,7 @@ class SensorService : Service(), SensorEventListener {
                     Protocol.STEPS -> stepBytes()
                     Protocol.SENSORS -> page(sensorText, sensorPage)
                     Protocol.WALKS -> page(walks.toString().toByteArray(), walksPage)
+                    Protocol.LIVE -> liveBytes()
                     else -> null
                 }
                 if (value == null || offset > value.size) {
@@ -638,7 +696,13 @@ class SensorService : Service(), SensorEventListener {
                 val ok = when (characteristic.uuid) {
                     Protocol.SENSORS, Protocol.WALKS -> value.size == 1
                     Protocol.PAD -> value.size == Protocol.PAD_BYTES
+                    Protocol.COMMAND -> value.size == Protocol.COMMAND_BYTES
                     else -> false
+                }
+                // Steering from the dashboard reaches the pad only through a link the watch holds.
+                if (ok && characteristic.uuid == Protocol.COMMAND && padLink.link == PadLink.ON) {
+                    val bytes = ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN)
+                    drive(bytes.get(0).toInt() and 0xff, bytes.getShort(1).toInt() and 0xffff)
                 }
                 if (ok && characteristic.uuid == Protocol.SENSORS) sensorPage = value[0].toInt() and 0xff
                 if (ok && characteristic.uuid == Protocol.WALKS) walksPage = value[0].toInt() and 0xff

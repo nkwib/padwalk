@@ -81,6 +81,8 @@ Remote presses only work while a dashboard is connected to the watch and holds t
 - Today's distance combines what the dashboard last reported with the walks the watch recorded since. The goal is the one the dashboard last sent, or 2 km.
 - If the link drops while the belt moves, the belt keeps moving. The watch says so. Reconnect, or stop the belt with the pad's remote. If the link comes back within 2 minutes, the same walk continues, but the distance covered while disconnected is not added.
 
+A dashboard connected to the watch while the watch holds the pad shows the walk live (speed, time, distance, steps, the expedition) and its Start, Pause, Stop and speed controls work through the watch. The pad chip on the dashboard reads "Through the watch". Mute beeps and step tapping are not available this way.
+
 ### Pairing memory and Forget pad
 
 The first pad that answers becomes the watch's pad. From then on the watch connects to that pad only, so it cannot start a neighbour's belt by mistake.

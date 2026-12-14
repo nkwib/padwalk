@@ -73,6 +73,45 @@ export function encodePad({ state, speed, target, today, goal }) {
   return new Uint8Array(view.buffer);
 }
 
+// When the watch holds the pad itself, it reports the pad and the walk in
+// progress on LIVE and takes commands on COMMAND, so the dashboard can follow
+// and steer through it.
+export const LIVE = "8f1d0009-6a2b-4c3d-9e4f-5a6b7c8d9e0f";
+export const COMMAND = "8f1d000a-6a2b-4c3d-9e4f-5a6b7c8d9e0f";
+const COMMANDS = { stop: 2, speed: 7, start: 8, pause: 9 };
+
+// Speeds in metres an hour. `walk` is null between walks; its start is in
+// milliseconds, whole seconds, and matches the record the watch saves.
+export function parseLive(view) {
+  if (view.byteLength !== 20) return null;
+  const start = view.getUint32(7, true) * 1000;
+  return {
+    state: PAD_STATES[view.getUint8(0)] ?? "off",
+    speed: view.getUint16(1, true),
+    target: view.getUint16(3, true),
+    maxSpeed: view.getUint16(5, true),
+    walk: start
+      ? {
+          start,
+          seconds: view.getUint16(11, true),
+          distance: view.getUint16(13, true),
+          steps: view.getUint16(15, true),
+          kcal: view.getUint16(17, true),
+          heartRate: view.getUint8(19) || null,
+        }
+      : null,
+  };
+}
+
+// The bytes for one of "start", "pause", "stop" or "speed" (which carries the target), or null.
+export function encodeCommand(kind, target = 0) {
+  if (!COMMANDS[kind]) return null;
+  const view = new DataView(new ArrayBuffer(3));
+  view.setUint8(0, COMMANDS[kind]);
+  view.setUint16(1, kind === "speed" ? target : 0, true);
+  return new Uint8Array(view.buffer);
+}
+
 export const ACCEL_HZ = 25;
 
 // Steps a minute from the strength of wrist acceleration (in g, sampled at

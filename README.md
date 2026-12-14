@@ -111,7 +111,7 @@ Steps, settings and backups: [docs/self-hosting.md](docs/self-hosting.md).
 
 ## Wear OS app
 
-The app in [`watch/`](watch/) shares the watch's heart rate, steps, wrist motion and temperature (where available) with the dashboard over Bluetooth. Its buttons work as a remote for the dashboard, and it can also connect to the pad directly, with no phone or computer. A Google Play listing is planned. Until then, build it from source: see [watch/README.md](watch/README.md).
+The app in [`watch/`](watch/) shares the watch's heart rate, steps, wrist motion and temperature (where available) with the dashboard over Bluetooth. Its buttons work as a remote for the dashboard, and it can also connect to the pad directly, with no phone or computer. A dashboard connected to the watch then follows that walk live and can steer it. A Google Play listing is planned. Until then, build it from source: see [watch/README.md](watch/README.md).
 
 ## Troubleshooting
 

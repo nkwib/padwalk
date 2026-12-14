@@ -47,6 +47,17 @@ object Protocol {
     // dashboard's record format, paged like SENSORS: write the page, then read.
     val WALKS: UUID = own("0008")
 
+    // While the watch holds the pad itself, the dashboard can follow and steer
+    // the walk through the watch. LIVE notifies 20 bytes, little-endian:
+    // state u8, speed u16, target u16, top speed allowed u16 (all in m/h), then
+    // the walk in progress: start u32 (seconds since 1970, 0 for none), moving
+    // seconds u16, metres u16, steps u16, kcal u16, average heart rate u8 (0 for none).
+    // COMMAND takes 3 bytes: a command below, then a speed u16 (used by SET_TARGET).
+    val LIVE: UUID = own("0009")
+    val COMMAND: UUID = own("000a")
+    const val LIVE_BYTES = 20
+    const val COMMAND_BYTES = 3
+
     const val PRIMARY = 1
     const val STOP = 2
     const val FASTER = 3
@@ -55,6 +66,12 @@ object Protocol {
     // Sent over and over while plus or minus is held: to the next half km/h.
     const val FASTER_HALF = 5
     const val SLOWER_HALF = 6
+
+    // Only over COMMAND: the target speed itself, in m/h, and start and pause
+    // by name, so a command that arrives late cannot undo the one before it.
+    const val SET_TARGET = 7
+    const val START = 8
+    const val PAUSE = 9
 
     const val PAD_OFF = 0
     const val PAD_STOPPED = 1

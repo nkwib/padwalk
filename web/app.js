@@ -105,6 +105,7 @@ const pad = {
   writing: false,
   run: null,
   buzzer: null,
+  targetOwed: false,
 };
 
 // The watch (or any Bluetooth heart-rate sensor). Readings carry their time so
@@ -127,7 +128,19 @@ const watch = {
   shown: "",
   writing: false,
   press: null,
+  // When the watch holds the pad itself: what it reports, the walk it is
+  // recording (kept after it ends, as the last walk), and where commands go.
+  relay: null,
+  walk: null,
+  walkSavedAt: 0,
+  command: null,
+  kept: null,
 };
+
+// The watch takes one Bluetooth request at a time. A failed one is dropped:
+// a lost link is reported by the disconnect handler.
+let wristBusy = Promise.resolve();
+const wristDo = (job) => (wristBusy = wristBusy.then(job).catch(() => {}));
 
 function watchNow(now) {
   const fresh = (at) => watch.link === "on" && now - at < wrist.FRESH_MS;
@@ -142,8 +155,12 @@ function watchNow(now) {
 const expedition = createExpeditionView({
   store,
   // A walk too short to be saved yet still moves the dot.
-  walks: () => (pad.run && !pad.run.closed && pad.run.seconds < MIN_WALK_SECONDS ? [pad.run, ...walks] : walks),
-  activeStart: () => (pad.run && !pad.run.closed ? pad.run.start : null),
+  walks: () => {
+    if (pad.run && !pad.run.closed && pad.run.seconds < MIN_WALK_SECONDS) return [pad.run, ...walks];
+    const relayed = relayedWalk();
+    return relayed ? [relayed, ...walks.filter((w) => w.start !== relayed.start)] : walks;
+  },
+  activeStart: () => (pad.run && !pad.run.closed ? pad.run.start : (relayedWalk()?.start ?? null)),
   announce: (text) => ($("cheer").textContent = text),
 });
 
@@ -176,34 +193,50 @@ function goalMetres() {
 }
 
 function maxSpeed() {
-  return pad.status?.maxSpeed ?? DEFAULT_MAX_SPEED;
+  return belt()?.maxSpeed || DEFAULT_MAX_SPEED;
 }
 
 function live() {
   return pad.link === "on" && pad.status !== null && Date.now() - pad.lastFrameAt < STALE_MS;
 }
 
+// The pad takes one Bluetooth link. When the watch holds it, the dashboard
+// follows and steers the walk through the watch.
+function relayed() {
+  return pad.link === "off" && watch.link === "on" && watch.relay !== null && watch.relay.state !== "off";
+}
+
+// What the belt is doing, from the pad or through the watch, or null when nobody says.
+function belt() {
+  return live() ? pad.status : relayed() ? watch.relay : null;
+}
+
+// The walk the watch is recording right now, as a record, or null.
+function relayedWalk() {
+  return relayed() && watch.relay.walk ? watch.walk : null;
+}
+
 function render() {
   const watchUrl = webAddress(profile.watchUrl ?? "");
   $("watchLink").hidden = !watchUrl;
   if (watchUrl) $("watchLink").href = watchUrl;
-  const s = pad.status;
-  const state = live() ? s.state : "stopped";
+  const s = belt();
+  const state = s ? s.state : "stopped";
   const unit = s?.imperial ? "mph" : "km/h";
   document.body.dataset.state = state;
 
   const linkText = (link, device) =>
     link === "on" ? (device.name ?? "Connected") : link === "connecting" ? "Connecting" : "Not connected";
-  $("linkText").textContent = linkText(pad.link, pad.device);
+  $("linkText").textContent = relayed() ? "Through the watch" : linkText(pad.link, pad.device);
   $("watchText").textContent = linkText(watch.link, watch.device);
-  $("padDevice").dataset.link = pad.link;
+  $("padDevice").dataset.link = relayed() ? "on" : pad.link;
   $("watchDevice").dataset.link = watch.link;
   $("connect").textContent = pad.link === "off" ? "Connect" : "Disconnect";
   $("connectWatch").textContent = watch.link === "off" ? "Connect" : "Disconnect";
 
-  $("speed").textContent = kmh(live() ? s.speed : 0);
+  $("speed").textContent = kmh(s ? s.speed : 0);
   $("unit").textContent = unit;
-  $("state").textContent = live() ? STATE_TEXT[state] : pad.link === "on" ? "No signal" : "Stopped";
+  $("state").textContent = s ? STATE_TEXT[state] : pad.link === "on" ? "No signal" : "Stopped";
 
   $("slider").max = maxSpeed() / 1000;
   $("slider").value = pad.target / 1000;
@@ -211,15 +244,15 @@ function render() {
 
   const primary = PRIMARY[state];
   $("primary").textContent = primary.text;
-  $("primary").disabled = !live() || primary.kind === null;
-  $("stop").disabled = pad.link !== "on" || (live() && state === "stopped");
+  $("primary").disabled = !s || primary.kind === null;
+  $("stop").disabled = !(pad.link === "on" || relayed()) || (s !== null && state === "stopped");
 
   $("buzzer").textContent = pad.buzzer === false ? "Unmute beeps" : "Mute beeps";
   $("buzzer").disabled = !live() || pad.buzzer === null || state !== "stopped";
 
   renderWalk();
   showOnWatch(state);
-  keepAwake(live() && state !== "stopped");
+  keepAwake(s !== null && state !== "stopped");
 }
 
 // Tells the watch what the pad is doing. One write at a time: the newest state
@@ -231,18 +264,18 @@ async function showOnWatch(state) {
     state: live() ? state : "off",
     speed: live() ? pad.status.speed : 0,
     target: pad.target,
-    today: week(walks, goal, Date.now()).at(-1).distance,
+    // Not the walk the watch is recording itself: it adds that one on its own.
+    today: week(walks.filter((w) => w.start !== relayedWalk()?.start), goal, Date.now()).at(-1).distance,
     goal,
   });
   const key = bytes.join();
   if (key === watch.shown) return;
   watch.writing = true;
-  try {
-    await watch.display.writeValueWithResponse(bytes);
+  const display = watch.display;
+  await wristDo(async () => {
+    await display.writeValueWithResponse(bytes);
     watch.shown = key;
-  } catch {
-    // A dropped link is reported by the disconnect handler.
-  }
+  });
   watch.writing = false;
 }
 
@@ -280,8 +313,9 @@ async function keepAwake(want) {
 document.addEventListener("visibilitychange", () => keepAwake(wantAwake));
 
 function renderWalk() {
-  const w = toRecord(pad.run ?? openRun(0), profile);
-  $("walkHeading").textContent = pad.run?.closed ? "Last walk" : "This walk";
+  const viaWatch = relayed() && watch.walk !== null;
+  const w = viaWatch ? watch.walk : toRecord(pad.run ?? openRun(0), profile);
+  $("walkHeading").textContent = (viaWatch ? !watch.relay.walk : pad.run?.closed) ? "Last walk" : "This walk";
   $("time").textContent = clock(w.seconds);
   $("distance").textContent = km(w.distance);
   $("stepCount").textContent = count(w.steps);
@@ -606,8 +640,76 @@ function closeRun() {
 const STEADY_MS = 4000;
 const URGENCY = { stop: 2, pause: 1 };
 
+// Sends a command to the pad through the watch that holds it.
+function steer(kind) {
+  const bytes = wrist.encodeCommand(kind, pad.target);
+  const to = watch.command;
+  if (bytes && to) wristDo(() => to.writeValueWithResponse(bytes));
+}
+
+// The watch's report while it holds the pad. Its walk is shown as it grows and
+// kept among the walks; when it ends, the watch's own record replaces it.
+function onLive(view) {
+  const next = wrist.parseLive(view);
+  if (!next) return;
+  const before = watch.relay;
+  watch.relay = next;
+  // The target is the watch's. One set here reaches it as a command and comes back.
+  if (next.state !== "off" && next.target !== before?.target) pad.target = next.target;
+  const walk = next.walk;
+  if (walk) {
+    const topSpeed = Math.max(watch.walk?.start === walk.start ? watch.walk.topSpeed : 0, next.speed);
+    watch.walk = {
+      start: walk.start,
+      // Never later than the end in the watch's own record, which must win when copies are merged.
+      end: walk.start + walk.seconds * 1000,
+      seconds: walk.seconds,
+      distance: walk.distance,
+      steps: walk.steps,
+      stepsEstimated: false,
+      stepSource: "watch",
+      heartRate: walk.heartRate,
+      maxHeartRate: null,
+      kcal: walk.kcal,
+      kcalSource: "pad",
+      topSpeed,
+      recordedBy: "watch",
+    };
+    const now = Date.now();
+    const gone = store.read("pad.deleted", []).includes(walk.start);
+    if (walk.seconds >= MIN_WALK_SECONDS && !gone && now - watch.walkSavedAt > 5000) {
+      watch.walkSavedAt = now;
+      walks = [watch.walk, ...walks.filter((w) => w.start !== walk.start)];
+      store.write("pad.walks", walks);
+      renderHistory();
+    }
+  }
+  if (before?.walk && before.walk.start !== walk?.start) wristDo(collectWalks);
+  render();
+}
+
+// Takes in the walks the watch recorded itself. Its record of a walk replaces
+// the copy built here while following along.
+async function collectWalks() {
+  if (!watch.kept) return;
+  const gone = new Set(store.read("pad.deleted", []));
+  const have = new Map(walks.map((w) => [w.start, w]));
+  const same = (a, b) => a && a.end === b.end && a.distance === b.distance && a.topSpeed === b.topSpeed;
+  const fresh = (await wrist.readWalks(watch.kept)).filter(
+    (w) => isRecord(w) && !gone.has(w.start) && !same(have.get(w.start), w),
+  );
+  if (!fresh.length) return;
+  const starts = new Set(fresh.map((w) => w.start));
+  saveWalks([...fresh, ...walks.filter((w) => !starts.has(w.start))]);
+  log(`took ${fresh.length} walk${fresh.length === 1 ? "" : "s"} recorded by the watch`);
+}
+
 function queue(kind, packet = command(kind, pad.target, profile.weightKg)) {
+  if (relayed()) return steer(kind);
   if (pad.link !== "on") return;
+  // The pad starts at a speed of its own: the target is sent once the belt runs.
+  if (kind === "start") pad.targetOwed = true;
+  if (kind === "stop") pad.targetOwed = false;
   if (kind !== "stop" && !live()) return;
   // One command waits at a time. Anything that halts the belt keeps its place:
   // a stop is never displaced, and a pause only by a stop.
@@ -652,6 +754,10 @@ function onFrame(event) {
   // Answered before anything else: recording and drawing can fail, the heartbeat and a waiting command must not.
   reply();
   if (before?.state !== status.state) log(`pad is ${status.state}`);
+  if (pad.targetOwed && status.state === "running") {
+    pad.targetOwed = false;
+    if (status.speed !== pad.target) queue("speed");
+  }
   followBelt(before, status, now);
   pad.buzzer = status.buzzer ?? pad.buzzer;
   pad.target = clampSpeed(pad.target, status.maxSpeed);
@@ -733,7 +839,7 @@ function onWatchGone() {
   watch.link = "off";
   watch.heartRate = watch.steps = watch.temperature = watch.last = null;
   watch.motion = [];
-  watch.display = null;
+  watch.display = watch.relay = watch.walk = watch.command = watch.kept = null;
   watch.shown = "";
   watch.press = null;
   log("watch disconnected");
@@ -819,14 +925,15 @@ async function connectWatch() {
         REMOTE[press.command]();
       });
       await remote?.startNotifications();
-      const kept = await sensors.getCharacteristic(wrist.WALKS).catch(() => null);
-      if (kept) {
-        const known = new Set([...walks.map((w) => w.start), ...store.read("pad.deleted", [])]);
-        const fresh = (await wrist.readWalks(kept)).filter((w) => isRecord(w) && !known.has(w.start));
-        if (fresh.length) {
-          saveWalks([...fresh, ...walks]);
-          log(`added ${fresh.length} walk${fresh.length === 1 ? "" : "s"} recorded by the watch`);
-        }
+      watch.kept = await sensors.getCharacteristic(wrist.WALKS).catch(() => null);
+      await collectWalks();
+      // Older builds of the watch app cannot be followed while they hold the pad.
+      const report = await sensors.getCharacteristic(wrist.LIVE).catch(() => null);
+      if (report) {
+        report.addEventListener("characteristicvaluechanged", (e) => onLive(e.target.value));
+        await report.startNotifications();
+        onLive(await report.readValue());
+        watch.command = await sensors.getCharacteristic(wrist.COMMAND).catch(() => null);
       }
       // Last, so that telling the watch about the pad never overlaps the reads above.
       watch.display = await sensors.getCharacteristic(wrist.PAD).catch(() => null);
@@ -846,12 +953,12 @@ $("connectWatch").addEventListener("click", connectWatch);
 
 function setTarget(speed) {
   pad.target = clampSpeed(speed, maxSpeed());
-  if (live() && pad.status.state === "running") queue("speed");
+  if (relayed() || (live() && pad.status.state === "running")) queue("speed");
   render();
 }
 
 function primaryAction() {
-  const state = live() ? pad.status.state : null;
+  const state = belt()?.state;
   const kind = state && PRIMARY[state].kind;
   if (kind) queue(kind);
 }
@@ -1050,8 +1157,8 @@ let lastTick = performance.now();
 function roll(now) {
   const dt = (now - lastTick) / 1000;
   lastTick = now;
-  if (live() && !still.matches) {
-    offset -= (pad.status.speed / 1000) * 90 * dt;
+  if (belt() && !still.matches) {
+    offset -= (belt().speed / 1000) * 90 * dt;
     $("belt").style.backgroundPositionX = `${offset}px`;
   }
   requestAnimationFrame(roll);
