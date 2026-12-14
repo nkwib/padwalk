@@ -22,5 +22,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # Caches dependencies between runs: Maven Central rate-limits cold downloads.
+      - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew testDebugUnitTest assembleDebug
         working-directory: watch
